@@ -1801,6 +1801,17 @@ h2.dt__title:hover { background: none; }
 .acct .ghost.danger { color: var(--dt-red); }
 .acct .btn:active, .acct .ghost:active { transform: scale(.97); }
 .acct :is(.btn, .ghost):disabled { opacity: .6; }
+/* Details sheet: the Day view's card, read-only, with the full notes (the sheet scrolls, not the notes) */
+.info .dt__kicker { margin-bottom: 2px; }
+.info__title { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.info__cal { margin: 4px 0 2px; font-size: 15px; line-height: 20px; color: var(--dt-text-2); }
+.info__facts { margin: 0; gap: 10px; }
+.info__facts li { font-size: 15px; line-height: 21px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.info__facts .ic { margin-top: 3px; font-size: 16px; color: var(--dt-text-2); }
+.info__facts li.is-dim { color: var(--dt-text-2); }
+.info__notes { margin: 0; font-size: 15px; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; cursor: text; }
+.info__notes.is-dim { color: var(--dt-text-2); cursor: default; }
+.info__notes a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .set-who { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 14px; }
 .set-who__dot { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 50%; background: rgba(255,255,255,.2); font-size: 16px; }
 .set-who__dot .ic { stroke-width: 2; }
@@ -2439,6 +2450,30 @@ h2.dt__title:hover { background: none; }
       <button type="submit" class="dt__done" id="fSave">Save</button>
     </footer>
   </form>
+</dialog>
+
+<!-- Details: a read-only look at an event or task (a tap opens this; Edit opens the editor) -->
+<dialog class="dt info" id="info" aria-labelledby="infoTitle">
+  <div class="dt__glass rim" tabindex="-1" autofocus>
+    <header class="dt__head">
+      <p class="dt__kicker" id="infoKind">Event</p>
+      <h2 class="el__title info__title" id="infoTitle"></h2>
+      <p class="insp__cal info__cal"><i></i><span id="infoCal"></span></p>
+    </header>
+    <div class="dt__scroll" id="infoScroll">
+      <section class="dt-sec"><ul class="insp__facts info__facts" id="infoFacts"></ul></section>
+      <section class="dt-sec" aria-labelledby="info-h-notes">
+        <h3 class="dt-sec__head" id="info-h-notes">Notes</h3>
+        <p class="info__notes" id="infoNotes"></p>
+      </section>
+    </div>
+    <footer class="dt__foot">
+      <button type="button" class="dt__btn" data-info="close">Close</button>
+      <span class="sp"></span>
+      <button type="button" class="dt__btn" data-info="edit">Edit</button>
+      <button type="button" class="dt__done" data-info="done" id="infoDone" hidden>Done</button>
+    </footer>
+  </div>
 </dialog>
 
 <!-- Settings: Account, Notifications, Backup, Keyboard -->
@@ -3151,6 +3186,7 @@ function render() {
   if (needScroll && document.body.scrollTop + document.documentElement.scrollTop > 0) scrollTo(0, 0);
   fitEvents(); fitMonth();
   needScroll = false;
+  if (info.classList.contains('open')) renderInfo();   // an open details sheet follows the data (Undo, a tick, a sync)
 }
 
 // ---------- Sheets: one stack, so Esc and the banner always find the top one ----------
@@ -3168,6 +3204,7 @@ function hideDlg(d) {
   const i = dlgStack.indexOf(d); if (i >= 0) dlgStack.splice(i, 1);
   d.classList.remove('open');
   placeBanner();
+  if (d === info && !dlgStack.length) render();   // syncs that landed while the details sheet was open skipped the redraw behind it
   setTimeout(() => { if (!d.classList.contains('open')) { if (d.open) d.close(); refreshRemind(); } }, 260);
 }
 // a click on the dimmed backdrop closes a sheet, but only if the press started there too (so a text drag that ends outside doesn't)
@@ -3324,6 +3361,15 @@ function defaultsFor(ds) {
   const s = ds === todayStr() ? Math.min(23, Math.ceil(nowH())) : 9;
   return { date: ds, s, e: Math.min(24, s + 1) };
 }
+// Quick-added tasks: the calendar last used for a task (if it is showing), else the first calendar showing;
+// dated to the day on screen in Day view, undated anywhere else (the Tasks view's box included)
+const TASK_CAL_KEY = 'planner.taskCal';
+function taskCal() {
+  let c = ''; try { c = localStorage.getItem(TASK_CAL_KEY) || ''; } catch {}
+  return CALS[c] && !db.hidden.includes(c) ? c : Object.keys(CALS).find(k => !db.hidden.includes(k)) || 'uni';
+}
+const rememberTaskCal = c => { try { if (CALS[c]) localStorage.setItem(TASK_CAL_KEY, c); } catch {} };
+const quickDue = () => view === 'day' ? ymd(cursor) : '';
 function newItem(kind) {
   const ds = view === 'day' || view === 'month' ? ymd(cursor) : view === 'week' && ymd(weekStart(cursor)) !== ymd(weekStart(new Date())) ? ymd(weekStart(cursor)) : todayStr();
   if (kind === 'auto') kind = view === 'tasks' ? 'task' : 'event';
@@ -3357,6 +3403,7 @@ $('edForm').addEventListener('submit', e => {
     const remind = [...edit.taskRemind].sort();
     if (t) Object.assign(t, { title, cal, due, notes, remind });
     else db.tasks.push({ id: uid(), title, cal, due, done: false, notes, remind });
+    rememberTaskCal(cal);
   }
   save(); closeEditor(); render();
 });
@@ -3397,6 +3444,78 @@ function removeItem(scope) {
   save(); closeEditor(); render();
   toast(edit.kind === 'task' ? 'Task deleted' : 'Event deleted', () => restore(snap), name + what);
 }
+function toggleTask(id) {
+  const x = db.tasks.find(y => y.id === id); if (!x) return;
+  const snap = JSON.stringify(db); x.done = !x.done; save(); render();
+  toast(x.done ? 'Task done' : 'Marked not done', () => restore(snap), x.title);
+}
+
+// ---------- Details: a tap shows everything about an event or task, read-only; Edit opens the editor ----------
+// Built from DOM nodes and textContent only (notes are the user's text); links in the notes become tappable.
+const info = $('info');
+let infoOf = null;   // { kind, id, date }
+function linkify(el, text) {
+  el.textContent = '';
+  for (const part of text.split(/(https?:\/\/[^\s<>"]+)/)) {
+    if (!/^https?:\/\//.test(part)) { if (part) el.append(part); continue; }
+    const url = part.replace(/[.,;:!?)\]'"]+$/, ''), rest = part.slice(url.length);
+    const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.textContent = url;
+    el.append(a); if (rest) el.append(rest);
+  }
+}
+function renderInfo() {
+  if (!infoOf) return false;
+  const { kind, id } = infoOf, x = (kind === 'event' ? db.events : db.tasks).find(y => y.id === id);
+  if (!x) { if (info.classList.contains('open')) hideDlg(info); return false; }   // deleted meanwhile (sync, Undo): nothing left to show
+  const facts = [];
+  if (kind === 'event') {
+    const date = x.repeat === 'weekly' && infoOf.date ? infoOf.date : x.date;
+    infoOf.date = date;
+    facts.push(['i-cal', longDate(parse(date))]);
+    facts.push(['i-clock', x.open ? `${fmt(x.s)} · No end time` : `${fmt(x.s)}–${fmt(x.e)} · ${dur(x.e - x.s)}`]);
+    if (x.where) facts.push(['i-pin', x.where]);
+    facts.push(['i-cal', x.repeat === 'weekly' ? `Every week${x.until ? ' until ' + longDate(parse(x.until)) : ''}` : 'Does not repeat', x.repeat !== 'weekly']);
+    const rem = (x.remind || []).map(m => m === 0 ? 'At start' : `${remindLabel(m)} before`).join(', ');
+    facts.push(['i-bell', rem || 'No reminder', !rem]);
+  } else {
+    const d = dueInfo(x);
+    facts.push(['i-cal', x.due ? `Due ${longDate(parse(x.due))}${d.n !== null && d.n >= -1 && d.n <= 1 ? ` (${d.text.toLowerCase()})` : d.n < -1 ? ` (${d.text})` : ''}` : 'No due day', !x.due]);
+    facts.push(['i-check', x.done ? 'Done' : 'Not done yet', !x.done]);
+    facts.push(['i-bell', (x.remind || []).length ? x.remind.map(atLabel).join(', ') : 'No reminder', !(x.remind || []).length]);
+  }
+  info.style.setProperty('--c', `var(--c-${x.cal})`);
+  $('infoKind').textContent = kind === 'event' ? 'Event' : 'Task';
+  $('infoTitle').textContent = x.title || 'Untitled';
+  $('infoCal').textContent = CALS[x.cal];
+  const ul = $('infoFacts'); ul.textContent = '';
+  for (const [icon, text, dim] of facts) {
+    const li = document.createElement('li'), sp = document.createElement('span');
+    if (dim) li.className = 'is-dim';
+    li.innerHTML = I(icon); sp.textContent = text; li.append(sp); ul.append(li);
+  }
+  const notes = $('infoNotes');
+  notes.classList.toggle('is-dim', !x.notes);
+  if (x.notes) linkify(notes, x.notes); else notes.textContent = 'No notes';
+  const done = $('infoDone');
+  done.hidden = kind !== 'task';
+  done.textContent = x.done ? 'Not done' : 'Done';
+  return true;
+}
+function openInfo(kind, id, date) {
+  infoOf = { kind, id, date };
+  if (!renderInfo()) return;
+  $('infoScroll').scrollTop = 0;
+  showDlg(info);
+  info.querySelector('.dt__glass').focus({ preventScroll: true });   // never a text field, so no keyboard on iPhone
+}
+info.addEventListener('click', e => {
+  const b = e.target.closest('[data-info]'); if (!b || !infoOf) return;
+  const a = b.dataset.info, { kind, id, date } = infoOf;
+  if (a === 'close') hideDlg(info);
+  else if (a === 'edit') { hideDlg(info); openEditor(kind === 'event' ? { kind, id, date } : { kind, id }); }
+  else if (a === 'done') { hideDlg(info); toggleTask(id); }
+});
+wireBackdrop(info, () => hideDlg(info));
 
 // ---------- Spotlight: search events and tasks, or add one ----------
 const spot = $('spot'), spotIn = $('spotIn'), spotList = $('spotList');
@@ -3441,7 +3560,7 @@ function spotRowHtml(r, i) {
   } else {
     const d = defaultsFor(todayStr()); ic = 'i-plus'; kind = r.type === 'new-event' ? 'Event' : 'Task';
     title = `New ${kind.toLowerCase()} “${esc(r.q)}”`;
-    meta = r.type === 'new-event' ? `Today ${fmt(d.s)}–${fmt(d.e)} · Uni` : 'No date · Uni';
+    meta = r.type === 'new-event' ? `Today ${fmt(d.s)}–${fmt(d.e)} · Uni` : `${quickDue() ? dayWord(quickDue()) : 'No date'} · ${CALS[taskCal()]}`;
   }
   return `<li class="sl__hit" role="option" id="sl-${i}" data-i="${i}" aria-selected="${i === spotSel}" style="--c:${c}"><span class="sl__ic${r.type.startsWith('new') ? ' sl__ic--new' : ''}" aria-hidden="true">${I(ic)}</span><span class="sl__txt"><span class="sl__title">${title}</span><span class="sl__meta">${meta}</span></span><span class="sl__kind">${kind}</span></li>`;
 }
@@ -3478,15 +3597,15 @@ function openSpot() {
 function quickAdd(kind, title) {
   const snap = JSON.stringify(db), d = defaultsFor(todayStr());
   if (kind === 'event') db.events.push({ id: uid(), title, cal: 'uni', date: d.date, s: d.s, e: d.e, repeat: 'none', until: '', skip: [], where: '', notes: '', remind: [] });
-  else db.tasks.push({ id: uid(), title, cal: 'uni', due: '', done: false, notes: '', remind: [] });
+  else { const cal = taskCal(), due = quickDue(); db.tasks.push({ id: uid(), title, cal, due, done: false, notes: '', remind: [] }); rememberTaskCal(cal); }
   save(); render();
   toast(kind === 'event' ? 'Event added' : 'Task added', () => restore(snap), kind === 'event' ? `${title} · Today ${fmt(d.s)}–${fmt(d.e)}` : title);
 }
 function spotGo(i, details) {
   const r = spotRows[i]; if (!r) return;
   hideDlg(spot);
-  if (r.type === 'event') openEditor({ kind: 'event', id: r.ev.id, date: r.date });
-  else if (r.type === 'task') openEditor({ kind: 'task', id: r.task.id });
+  if (r.type === 'event') openInfo('event', r.ev.id, r.date);
+  else if (r.type === 'task') openInfo('task', r.task.id);
   else {
     const kind = r.type === 'new-event' ? 'event' : 'task';
     if (details) openEditor({ kind, ...defaultsFor(todayStr()), due: '', title: r.q });
@@ -3506,6 +3625,13 @@ wireBackdrop(spot, () => hideDlg(spot));
 
 // ---------- Clicks ----------
 let suppressClick = false;
+// a due chip is one button; a press on its tick circle (with a finger's worth of room around it) ticks instead of opening
+function onDueTick(chip, e) {
+  if (e.target.closest('.due__tick')) return true;
+  const tk = chip.querySelector('.due__tick'); if (!tk || !e.clientX) return false;
+  const r = tk.getBoundingClientRect();
+  return e.clientX < r.right + 8 && e.clientY > r.top - 10 && e.clientY < r.bottom + 10;
+}
 document.addEventListener('click', e => {
   if (suppressClick) { suppressClick = false; return; }
   if (e.target.closest('dialog, #banner')) return;
@@ -3519,13 +3645,10 @@ document.addEventListener('click', e => {
   else if ((b = t.closest('[data-mini]'))) { miniMonth = new Date(miniMonth.getFullYear(), miniMonth.getMonth() + +b.dataset.mini, 1); renderSide(); }
   else if ((b = t.closest('[data-edit-ev]'))) openEditor({ kind: 'event', id: b.dataset.id, date: b.dataset.date });
   else if ((b = t.closest('#view .wk.is-day .ev')) && inspOn()) selectEv(b.dataset.id, b.dataset.date);
-  else if ((b = t.closest('.ev, .arow, [data-ev]'))) openEditor({ kind: 'event', id: b.dataset.id, date: b.dataset.date });
-  else if ((b = t.closest('[data-toggle]'))) {
-    const x = db.tasks.find(y => y.id === b.dataset.toggle); if (!x) return;
-    const snap = JSON.stringify(db); x.done = !x.done; save(); render();
-    toast(x.done ? 'Task done' : 'Marked not done', () => restore(snap), x.title);
-  }
-  else if ((b = t.closest('[data-task]'))) openEditor({ kind: 'task', id: b.dataset.task });
+  else if ((b = t.closest('.ev, .arow, [data-ev]'))) openInfo('event', b.dataset.id, b.dataset.date);
+  else if ((b = t.closest('[data-toggle]'))) toggleTask(b.dataset.toggle);
+  else if ((b = t.closest('.due[data-task]')) && onDueTick(b, e)) toggleTask(b.dataset.task);   // the circle on a due chip ticks it
+  else if ((b = t.closest('[data-task]'))) openInfo('task', b.dataset.task);
   else if ((b = t.closest('[data-pick]'))) { cursor = parse(b.dataset.pick); if (view === 'tasks' || view === 'month') view = 'day'; miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1); needScroll = true; render(); }
   else if ((b = t.closest('[data-go]'))) { cursor = parse(b.dataset.go); miniMonth = new Date(cursor.getFullYear(), cursor.getMonth(), 1); setView('day'); }
   else if ((b = t.closest('[data-new]'))) newItem(b.dataset.new);
@@ -3544,11 +3667,12 @@ document.addEventListener('submit', e => {
   if (e.target.id !== 'quickTask') return;
   e.preventDefault();
   const v = $('quickTaskIn').value.trim(); if (!v) return;
-  const snap = JSON.stringify(db);
-  db.tasks.push({ id: uid(), title: v, cal: 'uni', due: '', done: false, notes: '' });
+  const snap = JSON.stringify(db), cal = taskCal(), due = quickDue();
+  db.tasks.push({ id: uid(), title: v, cal, due, done: false, notes: '' });
+  rememberTaskCal(cal);
   $('quickTaskIn').value = '';
   save(); render(); $('quickTaskIn').focus();
-  toast('Task added', () => restore(snap), v);
+  toast('Task added', () => restore(snap), `${v} · ${CALS[cal]}${due ? ' · ' + dayWord(due) : ''}`);
 });
 
 // ---------- Drag to move and resize (mouse only; touch taps to edit) ----------
@@ -3685,14 +3809,15 @@ const stable = v => Array.isArray(v) ? `[${v.map(stable).join(',')}]`
   : JSON.stringify(v);
 const docOf = d => ({ events: d.events || [], tasks: d.tasks || [], deleted: d.deleted || {} });
 
-// Item-by-item merge: newest change wins, a deletion beats any change made before it
+// Item-by-item merge (a = this device, b = server): newest change wins, a deletion beats any change made before it
 function merge(a, b) {
   const del = { ...(b.deleted || {}) }, cutoff = Date.now() - 60 * 864e5;
   for (const [k, v] of Object.entries(a.deleted || {})) del[k] = Math.max(v, del[k] || 0);
   for (const k in del) if (del[k] < cutoff) delete del[k];
   const pick = (la, lb) => {
     const m = new Map((lb || []).map(x => [x.id, x]));
-    for (const x of la || []) { const y = m.get(x.id); if (!y || (x.u || 0) >= (y.u || 0)) m.set(x.id, x); }
+    // a tie goes to the server copy: an edit made straight in the database may keep the same u, and must not be undone
+    for (const x of la || []) { const y = m.get(x.id); if (!y || (x.u || 0) > (y.u || 0)) m.set(x.id, x); }
     return [...m.values()].filter(x => !(del[x.id] >= (x.u || 0)));
   };
   return { events: pick(a.events, b.events), tasks: pick(a.tasks, b.tasks), deleted: del, hidden: a.hidden || [] };
@@ -3742,6 +3867,7 @@ async function sync() {
     }
     lastSync = Date.now(); syncErr = ''; setSync('ok');
     if (out !== before && !anyDlg() && !drag) render();
+    else if (out !== before && info.classList.contains('open')) renderInfo();
   } catch (e) {
     syncErr = e.message;
     setSync(!navigator.onLine ? 'offline' : session ? 'error' : 'off');
@@ -3821,9 +3947,28 @@ async function pushOn() {
     const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(VAPID_PUBLIC) });
     const j = sub.toJSON();
     await ensureToken();
-    await api('POST', '/rest/v1/push_subs', { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/London', user_id: session.id });
+    const tz = deviceTz();
+    await api('POST', '/rest/v1/push_subs', { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, tz, user_id: session.id });
+    try { localStorage.setItem(TZ_KEY, tz); } catch {}
     await renderNotif(); notifMsg('Turned on.');
   } catch (e) { await renderNotif(); notifMsg(`Couldn't turn on: ${e.message}`); }
+}
+// Reminders fire by the time zone saved with this device's subscription, so when the device's zone changes
+// (travelling), send the new one: on opening and on coming back to the front, signed in with notifications on.
+const TZ_KEY = 'planner.pushTz', deviceTz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/London';
+let tzBusy = false;
+async function keepPushTz() {
+  if (tzBusy || !cloudOn() || !session || !pushSupported() || Notification.permission !== 'granted') return;
+  const tz = deviceTz();
+  try { if (localStorage.getItem(TZ_KEY) === tz) return; } catch { return; }
+  tzBusy = true;
+  try {
+    const sub = await currentSub(); if (!sub) return;
+    const j = sub.toJSON();
+    await ensureToken();
+    await api('POST', '/rest/v1/push_subs', { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, tz, user_id: session.id });
+    localStorage.setItem(TZ_KEY, tz);
+  } catch {} finally { tzBusy = false; }   // offline or failed: try again next time the app comes to the front
 }
 async function pushOff() {
   try {
@@ -3892,10 +4037,10 @@ wireBackdrop(acct, () => hideDlg(acct));
 phone.addEventListener('change', () => { needScroll = true; render(); });
 // Keep the now line and "up next" fresh without moving the user's scroll
 setInterval(() => { if (!anyDlg() && !drag) render(); }, 60000);
-document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (!anyDlg()) render(); sync(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (!anyDlg()) render(); sync(); keepPushTz(); });
 setInterval(() => { if (!document.hidden) sync(); }, 30000);
 addEventListener('online', sync);
-setSync(session ? 'busy' : 'off'); sync();
+setSync(session ? 'busy' : 'off'); sync(); keepPushTz();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
 let fitTimer = 0;
